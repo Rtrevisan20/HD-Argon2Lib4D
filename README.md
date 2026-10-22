@@ -258,6 +258,68 @@ Tudo conferido contra a referencia C oficial (nunca so "auto-consistencia"):
 O teste de estresse termina sempre com **`6 PASS, 0 FAIL, 0 SKIP`**, tanto em
 **Win32** quanto em **Win64**.
 
+#### Desempenho
+
+O caminho quente foi otimizado **sem alterar nem um byte da saída** (todos os
+vetores-ouro, KATs e cross-checks Linux⇄Delphi reconferidos depois das
+mudanças):
+
+- `fill_block`: os 16 rounds G ficam **desdobrados a mão** (expansão
+  straight-line com variáveis locais e rotações de constante imediata) e os
+  helpers de round ganham `inline` **só em Windows x86-64**
+  (`{$IFDEF CPUX64}{$IFDEF MSWINDOWS}`) — no Win32 o inline do corpo grande
+  derrama registradores, e no **Delphi-Linux64 o backend LLVM regride ~30%**
+  com o inline (medido: 668→509 ms em 124 MiB p=4; o LLVM sempre otimiza e
+  ignora `$O`).
+  Descoberta medida: `inline` de procedures com **var params sobre array** no
+  Delphi x64 gera roundtrip de memória (chegou a ficar 2× mais lento); a
+  expansão manual + inline dos helpers é a forma rápida nos 3 compiladores.
+- `fill_block` no caminho `with_xor = 0` (v16 inteiro + v19 passe 0): os
+  rounds rodando **direto no bloco de saída** e `blockR` preservado p/ o XOR
+  final — elimina a cópia via `block_tmp` (1 KiB de tráfego a menos por
+  bloco); o `with_xor = 1` mantém as duas cópias (necessárias à semântica).
+- `fill_memory_blocks_mt`: em vez de criar/destruir uma `TThread` por
+  lane/slice, usa um **pool de workers** reutilizado entre slices (eventos
+  `TEvent` por worker; barreira igual entre slices). Elimina ~48 criações de
+  thread por hash com p=4.
+- `fill_segment`: campos da instância em locais, `pos_in_lane` no lugar do
+  `mod` por iteração, `with_xor` constante fora do laço.
+
+Tempos na varredura completa do teste de estresse (Delphi 12.3, Win64,
+Argon2id v19, t=3, mesma metodologia antes/depois):
+
+| m | p | antes | depois | ganho |
+| --- | --- | --- | --- | --- |
+| 1 MiB | 1 | 5 ms | 3 ms | **x1,7** |
+| 1 MiB | 4 | 4 ms | 2 ms | **x2,0** |
+| 4 MiB | 1 | 20 ms | 11 ms | **x1,8** |
+| 16 MiB | 1 | 83 ms | 43 ms | **x1,9** |
+| 16 MiB | 4 | 28 ms | 18 ms | **x1,6** |
+| 64 MiB | 1 | 333 ms | 182 ms | **x1,8** |
+| 64 MiB | 4 | 105 ms | 75 ms | **x1,4** |
+
+Com FPC 3.2.2 (Windows x64), melhor de 3: `-O2` 64 MiB p=1 = **172 ms**, p=4 =
+**62 ms** (o FPC só honra o `inline` dos helpers no `-O3`: **157 ms** / **47 ms**).
+
+> **Importante: otimização sempre ativa na lib.** Essas otimizações só produzem
+> ganho com o compilador otimizando (`$O+`) — em build sem otimização o caminho
+> novo fica até mais lento que o antigo. Por isso, a partir desta revisão as
+> units do `src/` carregam **`{$IFDEF MSWINDOWS}{$O+}{$ENDIF}` próprio** (no
+> `{$Q-}{$R-}`): no Windows a lib fica sempre otimizada, **mesmo que seu
+> aplicativo compile em configuração Debug** (`$O-` de projeto se propaga às
+> units compiladas dentro dele). Se você mediu o Argon2 mais lento que o
+> esperado, verifique antes se o build do app estava em Debug/Release e se as
+> units da lib usam essa revisão. **Exceção: no Delphi-Linux64 o backend LLVM
+> ignora `$O` (sempre otimiza) — Debug/Release não muda a lib nesse target.**
+
+Números de produção reais (WSL, App Delphi para Linux64, 50 logins sequenciais,
+m=126976 KiB, t=4, p=4, Argon2id, média de 3): com o fonte antigo o
+inline dos helpers custava ~30% no backend LLVM (687 ms vs 530 ms da 1.ª
+versão); com a revisão atual (inline restrito ao Windows x86-64) voltou ao
+nível esperado em Debug (**526 ms**) e a configuração Release do app ficou em
+**406 ms/login** — x1,3 sobre a antiga melhor marca e x1,6 sobre o binding
+anterior, com CPU/login de 1,07 s a ~1,9 núcleos efetivos.
+
 ### Teste de estresse
 
 O projeto `Tests/Argon2StressTest` vai além dos KATs: confere **120 vetores-ouro**
@@ -295,8 +357,8 @@ cd Tests\Argon2StressTest
 .\run-tests-lazarus.ps1               # idem, mas o teste completo (FPC/Lazarus)
 ```
 
-> Revisão de fonte dos binários versionados: **`b7bce942f8d5`**
-> (13/10/2026 11:20), recalculável com `Tests\Argon2StressTest\source-rev.ps1`.
+> Revisão de fonte dos binários versionados: **`cad7c486b240`**
+> (22/10/2026, recalculável com `Tests\Argon2StressTest\source-rev.ps1`).
 
 ## Licença
 

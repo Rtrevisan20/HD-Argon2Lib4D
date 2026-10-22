@@ -62,9 +62,9 @@ TabDockRightClients=DockSite3=0
 [View0]
 CustomEditViewType=TEditView
 Module=D:\RecursosGitHub\HD-Argon2Lib4D\src\HDArgon2Lib4D.Core.pas
-CursorX=46
-CursorY=200
-TopLine=43
+CursorX=63
+CursorY=27
+TopLine=1
 LeftCol=1
 Elisions=
 Bookmarks=

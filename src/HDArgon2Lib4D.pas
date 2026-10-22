@@ -15,6 +15,7 @@
 unit HDArgon2Lib4D;
 
 {$Q-}{$R-}
+{$IFDEF MSWINDOWS}{$O+}{$ENDIF}  // otimizacao FORCADA mesmo em build Debug do app (ver AGENTS.md)
 
 interface
 
@@ -83,6 +84,10 @@ uses
   HDArgon2Lib4D.Api
 {$IF Defined(MSWINDOWS)}
   {$IFDEF FPC}, Windows{$ELSE}, Winapi.Windows{$ENDIF}
+{$ELSEIF Defined(LINUX64) and not Defined(FPC)}
+  { Expande os inlines FileOpen/FileClose/FileRead do System.SysUtils
+    (H2443: "inline function not expanded because unit not in uses"). }
+  , Posix.Unistd, Posix.Fcntl
 {$ENDIF}
   ;
 

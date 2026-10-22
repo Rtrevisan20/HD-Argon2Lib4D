@@ -13,7 +13,8 @@
 
 unit HDArgon2Lib4D.Types;
 
-{$Q-}{$R-}  // wraparound de 64 bits obrigatorio (ver AGENTS.md)
+{$Q-}{$R-}
+{$IFDEF MSWINDOWS}{$O+}{$ENDIF}  // otimizacao FORCADA mesmo em build Debug do app (ver AGENTS.md)  // wraparound de 64 bits obrigatorio (ver AGENTS.md)
 
 interface
 

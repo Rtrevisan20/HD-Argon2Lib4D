@@ -14,6 +14,9 @@
 
 unit HDArgon2Lib4D.Encoding;
 
+{$Q-}{$R-}  // wraparound seguro nas rotinas de base64
+{$IFDEF MSWINDOWS}{$O+}{$ENDIF}  // otimizacao FORCADA mesmo em build Debug do app (ver AGENTS.md)
+
 interface
 
 uses

@@ -16,6 +16,7 @@
 unit HDArgon2Lib4D.Core;
 
 {$Q-}{$R-}
+{$IFDEF MSWINDOWS}{$O+}{$ENDIF}  // otimizacao FORCADA mesmo em build Debug do app (ver AGENTS.md)
 
 interface
 
@@ -73,9 +74,9 @@ implementation
 
 uses
 {$IFDEF FPC}
-  SysUtils, Classes;
+  SysUtils, Classes, SyncObjs;
 {$ELSE}
-  System.SysUtils, System.Classes;
+  System.SysUtils, System.Classes, System.SyncObjs;
 {$ENDIF}
 
 var
@@ -94,10 +95,11 @@ begin
     secure_wipe_memory(v, n);
 end;
 
-{ Ponteiro para o bloco de indice idx dentro de instance^.memory }
-function block_at(const instance: PArgon2Instance; const idx: UInt64): PBlock;
+{ Ponteiro para o bloco de indice idx dentro de instance^.memory.
+  Executado a cada bloco do fill_segment: mantido inline. }
+function block_at(const instance: PArgon2Instance; const idx: UInt64): PBlock; inline;
 begin
-  Result := PBlock(PByte(instance^.memory) + idx * SizeOf(TBlock));
+  Result := PBlock(PByte(instance^.memory) + UInt64(idx * SizeOf(TBlock)));
 end;
 
 procedure load_block(dst: PBlock; const input: Pointer);
@@ -224,11 +226,18 @@ var
   prev_offset, curr_offset, starting_index, i: UInt32;
   data_independent_addressing: Boolean;
   pos: TArgon2Position;
+  lane_length, segment_length, pos_in_lane: UInt32;
+  with_xor: Integer;
 begin
   if instance = nil then
     Exit;
 
   pos := position;
+
+  { Campos hot da instance elevados a locais (evita dereferencia dupla
+    por iteracao; o valor nao muda durante o segmento). }
+  lane_length := instance^.lane_length;
+  segment_length := instance^.segment_length;
 
   data_independent_addressing :=
     (instance^.atype = Argon2_i) or
@@ -258,19 +267,28 @@ begin
       next_addresses(@address_block, @input_block, @zero_block);
   end;
 
-  curr_offset := pos.lane * instance^.lane_length +
-    UInt32(pos.slice) * instance^.segment_length + starting_index;
+  { v19: com XOR do bloco anterior a partir do 2.o passe. Constante no
+    segmento inteiro (pos.pass nao muda), sai do laco. }
+  with_xor := 0;
+  if (instance^.version <> ARGON2_VERSION_10) and (pos.pass <> 0) then
+    with_xor := 1;
 
-  if (curr_offset mod instance^.lane_length) = 0 then
-    prev_offset := curr_offset + instance^.lane_length - 1
+  curr_offset := pos.lane * lane_length +
+    UInt32(pos.slice) * segment_length + starting_index;
+
+  pos_in_lane := curr_offset mod lane_length;
+
+  if pos_in_lane = 0 then
+    prev_offset := curr_offset + lane_length - 1
   else
     prev_offset := curr_offset - 1;
 
   i := starting_index;
-  while i < instance^.segment_length do
+  while i < segment_length do
   begin
-    { 1.1 Rotaciona prev_offset se necessario }
-    if (curr_offset mod instance^.lane_length) = 1 then
+    { 1.1 Rotaciona prev_offset se necessario (equivale a checar
+      curr_offset mod lane_length = 1; pos_in_lane acompanha) }
+    if pos_in_lane = 1 then
       prev_offset := curr_offset - 1;
 
     { 1.2 Indice do bloco de referencia }
@@ -300,19 +318,18 @@ begin
       UInt64(instance^.lane_length) * ref_lane + ref_index);
     curr_block := block_at(instance, curr_offset);
 
-    if instance^.version = ARGON2_VERSION_10 then
-      fill_block(block_at(instance, prev_offset), ref_block, curr_block, 0)
+    if with_xor <> 0 then
+      fill_block(block_at(instance, prev_offset), ref_block, curr_block,
+        with_xor)
     else
-    begin
-      if pos.pass = 0 then
-        fill_block(block_at(instance, prev_offset), ref_block, curr_block, 0)
-      else
-        fill_block(block_at(instance, prev_offset), ref_block, curr_block, 1);
-    end;
+      fill_block(block_at(instance, prev_offset), ref_block, curr_block, 0);
 
     Inc(i);
     Inc(curr_offset);
     Inc(prev_offset);
+    Inc(pos_in_lane);
+    if pos_in_lane = lane_length then
+      pos_in_lane := 0;
   end;
 end;
 
@@ -581,40 +598,91 @@ begin
   Result := ARGON2_OK;
 end;
 
+const
+  { Timeout infinito para os eventos da pool (INFINITE do Windows; espera
+    ilimitada no FPC tambem). }
+  WAIT_INFINITE_ARGON: LongWord = $FFFFFFFF;
+
 type
-  { Thread que executa fill_segment para uma lane/slice. }
-  TArgon2FillSegmentThread = class(TThread)
+  { Worker do pool de fill_segment. Em vez de criar/estruir uma TThread
+    por lane/slice (lanes x 4 slices x passes criacoes por hash — custo
+    de kernel ao ritmo de cada slice), a pool e criada uma unica vez e os
+    workers ficam parados em um evento entre as slices. As "ondas" de
+    lanes espelham exatamente a estrategia de reuso de slots de
+    fill_memory_blocks_mt do core.c: a barreira continua a cada slice
+    (todos os workers da onda terminam antes da proxima), então o
+    resultado na memoria e identico ao caminho ST. }
+  TArgon2PoolWorker = class(TThread)
   private
     FInstance: PArgon2Instance;
+    FStartEvent, FDoneEvent: TEvent;
+    FQuit: Boolean;
     FPosition: TArgon2Position;
   protected
     procedure Execute; override;
   public
-    constructor Create(const AInstance: PArgon2Instance;
-      const APosition: TArgon2Position);
+    constructor Create(const AInstance: PArgon2Instance);
+    destructor Destroy; override;
+    { Agenda um fill_segment e acorda o worker }
+    procedure Launch(const APosition: TArgon2Position);
+    { Aguarda o worker terminar o segmento atual }
+    procedure WaitDone;
   end;
 
-constructor TArgon2FillSegmentThread.Create(const AInstance: PArgon2Instance;
-  const APosition: TArgon2Position);
+constructor TArgon2PoolWorker.Create(const AInstance: PArgon2Instance);
 begin
   FInstance := AInstance;
-  FPosition := APosition;
+  FQuit := False;
+  FStartEvent := TEvent.Create(nil, False, False, '');
+  FDoneEvent := TEvent.Create(nil, False, False, '');
   inherited Create(True);
   FreeOnTerminate := False;
 end;
 
-procedure TArgon2FillSegmentThread.Execute;
+procedure TArgon2PoolWorker.Execute;
 begin
-  fill_segment(FInstance, FPosition);
+  repeat
+    FStartEvent.WaitFor(WAIT_INFINITE_ARGON);
+    if FQuit then
+      Break;
+    fill_segment(FInstance, FPosition);
+    FDoneEvent.SetEvent;
+  until False;
 end;
 
-{ Multi-threaded: cria ate 'threads' workers por slice e sincroniza entre
-  slices (barreira). Espelha fill_memory_blocks_mt de core.c. }
+procedure TArgon2PoolWorker.Launch(const APosition: TArgon2Position);
+begin
+  FPosition := APosition;  { worker so le depois do evento de start }
+  FStartEvent.SetEvent;
+end;
+
+procedure TArgon2PoolWorker.WaitDone;
+begin
+  FDoneEvent.WaitFor(WAIT_INFINITE_ARGON);
+end;
+
+destructor TArgon2PoolWorker.Destroy;
+begin
+  if FStartEvent <> nil then
+  begin
+    { Pede a saida ANTES de acordar o worker: se estava ocioso ele ja sai
+      sem executar nada; se estivesse ocupado, terminaria o segmento e so
+      sairia na proxima volta (a barreira garante ocioso no teardown). }
+    FQuit := True;
+    FStartEvent.SetEvent;
+    WaitFor;
+  end;
+  FreeAndNil(FStartEvent);
+  FreeAndNil(FDoneEvent);
+  inherited;
+end;
+
+{ Multi-threaded: pool de ate 'threads' workers reutilizada entre slices
+  (barreira entre slices). Espelha fill_memory_blocks_mt de core.c. }
 function fill_memory_blocks_mt(instance: PArgon2Instance): Integer;
 var
-  r, s, l: UInt32;
-  nt: UInt32;
-  threads: array of TArgon2FillSegmentThread;
+  nt, r, s, l, w, waves, wave: UInt32;
+  pool: array of TArgon2PoolWorker;
   position: TArgon2Position;
 begin
   nt := instance^.threads;
@@ -623,39 +691,50 @@ begin
   if nt = 0 then
     nt := 1;
 
-  SetLength(threads, instance^.lanes);
+  pool := nil;
+  SetLength(pool, nt);
+  try
+    for w := 0 to nt - 1 do
+      pool[w] := TArgon2PoolWorker.Create(instance);
+    for w := 0 to nt - 1 do
+      pool[w].Start;
 
-  for r := 0 to instance^.passes - 1 do
-  begin
-    for s := 0 to ARGON2_SYNC_POINTS - 1 do
+    for r := 0 to instance^.passes - 1 do
     begin
-      { Cria uma thread por lane, limitando a concorrencia a 'nt' }
-      for l := 0 to instance^.lanes - 1 do
+      for s := 0 to ARGON2_SYNC_POINTS - 1 do
       begin
-        if l >= nt then
+        { lanes em ondas de no maximo nt; barreira entre ondas }
+        waves := (instance^.lanes + nt - 1) div nt;
+        for wave := 0 to waves - 1 do
         begin
-          threads[l - nt].WaitFor;
-          threads[l - nt].Free;
-          threads[l - nt] := nil;
+          { lanca os workers da onda }
+          for w := 0 to nt - 1 do
+          begin
+            l := wave * nt + w;
+            if l >= instance^.lanes then
+              Break;
+            position.pass := r;
+            position.lane := l;
+            position.slice := Byte(s);
+            position.index := 0;
+            pool[w].Launch(position);
+          end;
+          { barreira: aguarda a onda inteira terminar }
+          for w := 0 to nt - 1 do
+          begin
+            l := wave * nt + w;
+            if l >= instance^.lanes then
+              Break;
+            pool[w].WaitDone;
+          end;
         end;
-
-        position.pass := r;
-        position.lane := l;
-        position.slice := Byte(s);
-        position.index := 0;
-
-        threads[l] := TArgon2FillSegmentThread.Create(instance, position);
-        threads[l].Start;
-      end;
-
-      { Junta as threads restantes antes da proxima slice }
-      for l := instance^.lanes - nt to instance^.lanes - 1 do
-      begin
-        threads[l].WaitFor;
-        threads[l].Free;
-        threads[l] := nil;
       end;
     end;
+  finally
+    for w := 0 to nt - 1 do
+      if pool[w] <> nil then
+        pool[w].Free;
+    pool := nil;
   end;
 
   Result := ARGON2_OK;

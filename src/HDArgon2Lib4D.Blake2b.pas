@@ -14,6 +14,7 @@
 unit HDArgon2Lib4D.Blake2b;
 
 {$Q-}{$R-}
+{$IFDEF MSWINDOWS}{$O+}{$ENDIF}  // otimizacao FORCADA mesmo em build Debug do app (ver AGENTS.md)
 
 interface
 
