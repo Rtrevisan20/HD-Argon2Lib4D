@@ -3,6 +3,9 @@ __history/
 __recovery/
 *.dcu
 *.o
+!src/HDArgon2SimdLinux.o
+!src/HDArgon2Avx2Linux.o
+!src/HDArgon2Avx2Win64.obj
 *.dpu
 *.dcp
 *.bpl

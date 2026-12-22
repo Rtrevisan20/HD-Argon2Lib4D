@@ -8,6 +8,10 @@ Substituto drop-in do binding `libargon2.dll`: a mesma API pública (`argon2_has
 `argon2_verify`, `argon2_*_hash_encoded`, etc.) e ainda uma **fachada de uso
 simples** (`THDArgon2`) para gerar e verificar senhas em poucas linhas.
 
+**Mais rápido que a `libargon2.so` em C** nos testes em Linux64: 24% menos tempo
+por login em um servidor com Core i3-2370M (124 MiB, t=4, p=4), com hashes
+idênticos. Veja [Comparação com a lib em C](#comparação-com-a-lib-em-c).
+
 ## Por que Argon2
 
 [Argon2](https://en.wikipedia.org/wiki/Argon2) é o vencedor da
@@ -71,7 +75,7 @@ Adicione a pasta `src` em _Project > Options > Delphi Compiler > Search path_:
 
 #### Lazarus / FreePascal
 
-Há um pacote Lazarus pronto: **`HDArgon2Lib4D.Package.lpk`** (registra as 7
+Há um pacote Lazarus pronto: **`HDArgon2Lib4D.Package.lpk`** (registra as 8
 units da Lib).
 
 - **Na IDE do Lazarus:** _Package > Open Package File_ e abra o `.lpk`; depois
@@ -185,7 +189,12 @@ Funções disponíveis: `argon2_hash`, `argon2_ctx`,
 src/
   HDArgon2Lib4D.Types.pas      tipos, constantes, helpers little-endian
   HDArgon2Lib4D.Blake2b.pas    BLAKE2b + blake2b_long
-  HDArgon2Lib4D.Blamka.pas     fBlaMka, round G, fill_block
+  HDArgon2Lib4D.Blamka.pas     fBlaMka, round G, fill_block (dispatch SIMD)
+  HDArgon2Lib4D.Simd.pas       SIMD com escolha automatica em execucao:
+                               AVX2 > AVX > SSE2 > escalar
+  HDArgon2SimdLinux.S / .o     fonte GAS + objeto ELF pre-montado (Linux64)
+  HDArgon2SimdAvx2.S           fonte GAS dos nucleos AVX2 e AVX (Win64 e Linux64)
+  HDArgon2Avx2Linux.o / HDArgon2Avx2Win64.obj   objetos AVX2/AVX pre-montados
   HDArgon2Lib4D.Core.pas       nucleo (H0, fill_segment, threading)
   HDArgon2Lib4D.Encoding.pas   Base64 PHC + encode/decode
   HDArgon2Lib4D.Api.pas        API publica (drop-in da DLL)
@@ -199,8 +208,11 @@ Tests/
     Argon2StressTest.dpr       projeto console (Delphi + FPC)
     Argon2StressTest.lpi       projeto Lazarus
     Win32|Win64/               executaveis prontos (rodar sem compilar)
-Argon2Lib4D.dpk / .dproj       pacote Delphi (Win32 + Win64)
-HDArgon2Lib4D.Package.lpk      pacote Lazarus/FPC (registra as 7 units)
+  Argon2LinuxTest/             teste para servidor Linux (Delphi Linux64)
+  Argon2LinuxTestDll/          comparacao com a libargon2.so em C (Linux64)
+Argon2Lib4D.dpk / .dproj       pacote Delphi (Win32 + Win64, 8 units)
+HDArgon2Lib4D.Package.lpk      pacote Lazarus/FPC (registra as 8 units; SIMD
+                               ativo no FPC-Linux e no FPC-Win64)
 ```
 
 ## Validacao
@@ -213,6 +225,15 @@ Implementacao validada **byte-a-byte** contra os vetores oficiais (KATs) do
 - **dump completo da memória final** (32 blocos × 128 palavras por KAT);
 - verificação `encode`/`verify`;
 - execução mono-thread e multi-thread (paralelismo por lane com `TThread`).
+- **caminho SIMD** (`HDArgon2Lib4D.Simd`): `fill_block` conferido
+  **byte-a-byte contra o `fill_block` da referência C** (espelho op-por-op do
+  `src/opt.c`/`blamka-round-opt.h`, SSE2 puro), em **quatro alvos** com e sem
+  XOR: Delphi Win64 (BASM), Delphi Win32 (round register-only), **FPC-Linux x64
+  e Delphi-Linux64** (objeto ELF `HDArgon2SimdLinux.o` — GAS/ABI SysV,
+  transcrição op-por-op do BASM validado; `SimdAvailable` via `/proc/cpuinfo`).
+  O teste de estresse completo (120/120 vetores-ouro byte-a-byte, 7 PASS) roda
+  com o SIMD ativo; no Linux, o `LinuxTest` revalida os 120 vetores-ouro
+  (mono + multi-thread) com o SIMD ativo — 0 falhas nos dois compiladores.
 
 ### Portabilidade (Delphi + FreePascal/Lazarus)
 
@@ -224,10 +245,13 @@ conferidos byte-a-byte. Os `src/*.pas` trazem guardas `{$IFDEF FPC}` (diretiva
 
 #### Linux / POSIX (FPC/Lazarus)
 
-A biblioteca também foi **validada em Linux** (FPC 3.2.2, `linux/x86_64`): as 7
+A biblioteca também foi **validada em Linux** (FPC 3.2.2, `linux/x86_64`): as 8
 units compilam **sem avisos** e os **120 vetores-ouro** da referência C
 (`argon2i/d/id`, v16/v19, `m` até 64 MiB, `t=1/3`, `p=1/2/4`) batem
-**byte-a-byte**, tanto mono quanto multi-thread. Fora do Windows, o salt seguro
+**byte-a-byte**, tanto mono quanto multi-thread — **com o SIMD ativo** via
+objeto ELF (`HDArgon2SimdLinux.o` no `src/`; nada a instalar). O mesmo vale para
+o **Delphi-Linux64** (`dcclinux64`/LLVM): 120/120 vetores, cross-check byte-a-byte
+idêntico ao Delphi Win64 e fachada OK. Fora do Windows, o salt seguro
 passa a usar **`/dev/urandom`** (o ramo `BCryptGenRandom` só é compilado no
 Windows).
 
@@ -253,10 +277,46 @@ Tudo conferido contra a referencia C oficial (nunca so "auto-consistencia"):
 | Concorrência | hashes em várias threads externas vs recomputo sequencial | **32/32 PASS** |
 | Soak aleatório | 100 combinações (raw/encoded/verify) | **100/100 PASS** |
 | Caminhos de erro + fachada | 12 casos | **12/12 PASS** |
+| Falha ao criar threads | só 0 a 2 das 3 threads extras disponíveis: não trava, mesmo hash | **PASS** |
 | Benchmark até 4 GiB | varredura completa, p=1/2/4/8 | **156 execuções, 0 falhas** |
 
-O teste de estresse termina sempre com **`6 PASS, 0 FAIL, 0 SKIP`**, tanto em
+O teste de estresse termina sempre com **`7 PASS, 0 FAIL, 0 SKIP`**, tanto em
 **Win32** quanto em **Win64**.
+
+#### Comparação com a lib em C
+
+`Tests/Argon2LinuxTestDll` roda a `libargon2.so` oficial e esta lib no mesmo
+processo, **alternando os logins**. As duas geram os mesmos hashes e uma aceita
+os da outra. Argon2id v19, **m=124 MiB, t=4, p=4**, 50 logins de cada:
+
+| Servidor Linux, Core i3-2370M (2 núcleos/4 threads, AVX) | C | Pascal | Diferença |
+| --- | --- | --- | --- |
+| Login, média | 331,4 ms | **253,1 ms** | -24% |
+| Login, mediana | 328,6 ms | **244,2 ms** | -26% |
+| Login, p95 | 396,6 ms | **309,8 ms** | -22% |
+| 4 simultâneos, vazão | 2,8 logins/s | **3,6 logins/s** | +29% |
+| 4 simultâneos, mediana | 1431,5 ms | **1095,6 ms** | -23% |
+| Preso em 1 núcleo | 677,4 ms | **545,0 ms** | -20% |
+
+| WSL, Ryzen 7 5800X (4 vCPU, AVX2) | C (`-march=native`) | Pascal | Diferença |
+| --- | --- | --- | --- |
+| Login, média | 91,2 ms | **64,5 ms** | -29% |
+| 4 simultâneos, vazão | 13,4 logins/s | **14,1 logins/s** | +5% |
+| Preso em 1 núcleo | 206,0 ms | **153,2 ms** | -26% |
+
+O resultado do C depende de como a `.so` foi compilada; meça com a sua.
+
+Evolução da lib no mesmo servidor (i3-2370M, 124 MiB, t=4, p=4, média de 50
+logins):
+
+| Versão | Login | 4 simultâneos |
+| --- | --- | --- |
+| Núcleo SSE2 | 385,6 ms | 2,6 logins/s |
+| + núcleo AVX | 271,6-281,7 ms | 3,6-3,7 logins/s |
+| + thread chamadora calculando | **253,1 ms** | **3,6 logins/s** |
+
+Com m=64 MiB, t=3, p=4, antes da última otimização, o mesmo servidor fez
+**123,1 ms** por login e 9,5 logins/s com 4 simultâneos.
 
 #### Desempenho
 
@@ -281,7 +341,10 @@ mudanças):
 - `fill_memory_blocks_mt`: em vez de criar/destruir uma `TThread` por
   lane/slice, usa um **pool de workers** reutilizado entre slices (eventos
   `TEvent` por worker; barreira igual entre slices). Elimina ~48 criações de
-  thread por hash com p=4.
+  thread por hash com p=4. A **thread chamadora também calcula** uma das lanes
+  (p=4 = 3 workers + ela), em vez de só esperar: ~15% menos tempo por hash com
+  124 MiB, t=4, p=4 no WSL e 7% no servidor com i3-2370M. Com a CPU já cheia de logins
+  simultâneos, o ganho é quase nulo.
 - `fill_segment`: campos da instância em locais, `pos_in_lane` no lugar do
   `mod` por iteração, `with_xor` constante fora do laço.
 
@@ -300,6 +363,49 @@ Argon2id v19, t=3, mesma metodologia antes/depois):
 
 Com FPC 3.2.2 (Windows x64), melhor de 3: `-O2` 64 MiB p=1 = **172 ms**, p=4 =
 **62 ms** (o FPC só honra o `inline` dos helpers no `-O3`: **157 ms** / **47 ms**).
+
+##### SIMD (SSE2: Delphi Windows + Linux64)
+
+Sobre todos os ganhos escalares acima, o `fill_block` passa a usar **SSE2 puro**
+(asm embutido Delphi/BASM, espelho op-por-op do `opt.c` da referência — validado
+byte-a-byte contra o oráculo C, sem mudar a saída; atividade automática e
+transparente: `SimdAvailable` + dispatch no `Blamka`). Melhor de N, Delphi 12.3
+Win64, Argon2id v19 t=3, sobre o melhor escalar (`after` da tabela acima, com
+inline E1/E2):
+
+| m | p | escalar | SIMD | ganho |
+| --- | --- | --- | --- | --- |
+| 16 MiB | 1 | 43 ms | **15 ms** | **x2,9** |
+| 64 MiB | 1 | 156 ms | **93-109 ms** | **~x1,6** |
+| 64 MiB | 4 | 47 ms | 47 ms | ≈x1,0 (banda de memória vira o limite) |
+| 1 MiB | 4 | 2 ms | **<1 ms** | **x2+** |
+
+No **Win32** o efeito é ainda maior relativo: o SIMD elimina a aritmética
+manual de 64 bits do escalar 32-bit (16 MiB p=1 ≈ **31 ms**). No **Linux64**
+(Delphi-Linux64/LLVM e FPC-Linux) o SIMD entra via **objeto ELF estático**
+(`HDArgon2SimdLinux.o`, GAS/ABI SysV — mesma transcrição validada, sem DLL e
+sem toolchain no build do usuário): no workload real do servidor
+(m=126976 KiB, t=4, p=4, WSL com 4 vCPU), o melhor escalar desse alvo era
+**~502-521 ms** e com SIMD fica em **220 ms (~x2,3)**; 16 MiB p=1 = 32 ms.
+
+##### AVX2/AVX, limpeza de memória e huge pages
+
+Em CPUs com AVX2 (detectadas em execução; sem AVX2 a lib usa sozinha o núcleo
+AVX de 128 bits, o SSE2 ou o escalar), o `fill_block` usa um núcleo AVX2 em **Win64 e Linux64**, no
+Delphi e no FPC. Fonte único: `HDArgon2SimdAvx2.S`, já montado em
+`HDArgon2Avx2Win64.obj` e `HDArgon2Avx2Linux.o`. Além disso, a limpeza da
+memória ao final deixou de ser byte a byte, e no Linux a lib pede páginas de
+2 MiB ao kernel (`madvise`).
+
+Medido antes de a thread chamadora passar a calcular. Mediana, Argon2id v19, Ryzen 7 5800X, Delphi 12.3 (Linux = WSL com 4 vCPU),
+contra a versão só com SSE2 (o núcleo AVX de 128 bits, para CPUs como Sandy e
+Ivy Bridge, fez 62 ms contra 81 ms do SSE2 em 64 MiB, t=3, p=1 no Linux64):
+
+| m | t | p | Win64 | Linux64 |
+| --- | --- | --- | --- | --- |
+| 124 MiB | 4 | 4 | 101 → **68 ms** | 219 → **80 ms** |
+| 64 MiB | 3 | 1 | 98 → **56 ms** | 166 → **50 ms** |
+| 19 MiB | 3 | 4 | 11,8 → **4,6 ms** | 30 → **6 ms** |
 
 > **Importante: otimização sempre ativa na lib.** Essas otimizações só produzem
 > ganho com o compilador otimizando (`$O+`) — em build sem otimização o caminho
@@ -329,6 +435,12 @@ várias threads externas (reentrância), roda um **soak aleatório** e valida os
 caminhos de erro + a fachada. O perfil default varre até **1 GiB** (e `--big` até
 **4 GiB**, já validado). Veja `Tests/Argon2StressTest/README.md`.
 
+#### Teste para servidor Linux
+
+`Tests/Argon2LinuxTest` é um projeto Delphi Linux64 que confere a lib e mede o
+tempo de login no próprio servidor. Veja `Tests/Argon2LinuxTest/README.md`.
+Para comparar com a `libargon2.so` em C, use `Tests/Argon2LinuxTestDll`.
+
 #### Binários prontos (sem compilar)
 
 Os executáveis já compilados estão versionados no repositório:
@@ -357,8 +469,8 @@ cd Tests\Argon2StressTest
 .\run-tests-lazarus.ps1               # idem, mas o teste completo (FPC/Lazarus)
 ```
 
-> Revisão de fonte dos binários versionados: **`cad7c486b240`**
-> (22/10/2026, recalculável com `Tests\Argon2StressTest\source-rev.ps1`).
+> Revisão de fonte dos binários versionados: **`216b7151fdd2`**
+> (22/12/2026, recalculável com `Tests\Argon2StressTest\source-rev.ps1`).
 
 ## Licença
 

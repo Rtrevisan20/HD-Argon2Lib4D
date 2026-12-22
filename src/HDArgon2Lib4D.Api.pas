@@ -179,7 +179,11 @@ begin
 
   Result := fill_memory_blocks(@instance);
   if Result <> ARGON2_OK then
+  begin
+    free_memory(context, instance.memory, instance.memory_blocks,
+      SizeOf(TBlock));
     Exit;
+  end;
 
   finalize(context, @instance);
   Result := ARGON2_OK;

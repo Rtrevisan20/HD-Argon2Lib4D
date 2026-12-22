@@ -68,15 +68,28 @@ function index_alpha(const instance: PArgon2Instance;
 procedure fill_segment(const instance: PArgon2Instance;
   const position: TArgon2Position);
 
+{ Preenche a memoria. Se o sistema nao conseguir criar todas as threads, segue
+  com as que conseguiu (ou sem nenhuma): o resultado e identico, so mais lento. }
 function fill_memory_blocks(instance: PArgon2Instance): Integer;
+
+{ Limpa e libera a memoria do Argon2 (finalize ja faz isso no caminho normal). }
+procedure free_memory(const context: PArgon2Context; memory: Pointer;
+  const num, size: NativeUInt);
+
+var
+  { SO PARA TESTES: simula falha do sistema ao criar o worker de indice >= N.
+    -1 (padrao) = desligado. }
+  Argon2TestFailWorkerAt: Integer = -1;
 
 implementation
 
 uses
 {$IFDEF FPC}
-  SysUtils, Classes, SyncObjs;
+  SysUtils, Classes, SyncObjs
+  {$IF Defined(LINUX) and Defined(CPUX64)}, SysCall{$IFEND};
 {$ELSE}
-  System.SysUtils, System.Classes, System.SyncObjs;
+  System.SysUtils, System.Classes, System.SyncObjs
+  {$IFDEF LINUX64}, Posix.Base{$ENDIF};
 {$ENDIF}
 
 var
@@ -122,6 +135,36 @@ begin
     Store64(p + i * SizeOf(UInt64), src^.v[i]);
 end;
 
+{$IF Defined(CPUX64) and (Defined(LINUX) or Defined(LINUX64))}
+{$DEFINE HDARGON2_HUGEPAGES}
+{$IFNDEF FPC}
+function libc_madvise(addr: Pointer; len: NativeUInt; advice: Integer): Integer;
+  cdecl; external libc name _PU + 'madvise';
+{$ENDIF}
+
+{ Pede paginas de 2 MiB ao kernel (menos page faults e TLB misses). E so uma
+  dica: se o kernel recusar, a memoria segue valida em paginas de 4 KiB. }
+procedure AdviseHugePages(const memory: Pointer; const size: NativeUInt);
+const
+  HUGE_PAGE = NativeUInt(2 * 1024 * 1024);
+  MADV_HUGEPAGE = 14;
+var
+  first, last: NativeUInt;
+begin
+  { apenas as paginas de 2 MiB inteiramente dentro do nosso buffer }
+  first := (NativeUInt(memory) + HUGE_PAGE - 1) and not (HUGE_PAGE - 1);
+  last := (NativeUInt(memory) + size) and not (HUGE_PAGE - 1);
+  if last <= first then
+    Exit;
+{$IFDEF FPC}
+  do_syscall(28 { SYS_madvise x86-64 }, TSysParam(first),
+    TSysParam(last - first), MADV_HUGEPAGE);
+{$ELSE}
+  libc_madvise(Pointer(first), last - first, MADV_HUGEPAGE);
+{$ENDIF}
+end;
+{$IFEND}
+
 function allocate_memory(const context: PArgon2Context; var memory: Pointer;
   const num, size: NativeUInt): Integer;
 var
@@ -140,7 +183,13 @@ begin
     context^.allocate_cbk(PPByte(@memory), memory_size);
   end
   else
+  begin
     memory := GetMemory(memory_size);
+{$IFDEF HDARGON2_HUGEPAGES}
+    if memory <> nil then
+      AdviseHugePages(memory, memory_size);
+{$ENDIF}
+  end;
 
   if memory = nil then
     Exit(ARGON2_MEMORY_ALLOCATION_ERROR);
@@ -617,11 +666,14 @@ type
     FInstance: PArgon2Instance;
     FStartEvent, FDoneEvent: TEvent;
     FQuit: Boolean;
+    FLaunched: Boolean; { Start foi chamado }
+    FCreated: Boolean;  { a thread do sistema chegou a ser criada }
     FPosition: TArgon2Position;
   protected
     procedure Execute; override;
   public
-    constructor Create(const AInstance: PArgon2Instance);
+    constructor Create(const AInstance: PArgon2Instance;
+      const AIndex: Integer);
     destructor Destroy; override;
     { Agenda um fill_segment e acorda o worker }
     procedure Launch(const APosition: TArgon2Position);
@@ -629,13 +681,17 @@ type
     procedure WaitDone;
   end;
 
-constructor TArgon2PoolWorker.Create(const AInstance: PArgon2Instance);
+constructor TArgon2PoolWorker.Create(const AInstance: PArgon2Instance;
+  const AIndex: Integer);
 begin
   FInstance := AInstance;
   FQuit := False;
   FStartEvent := TEvent.Create(nil, False, False, '');
   FDoneEvent := TEvent.Create(nil, False, False, '');
+  if (Argon2TestFailWorkerAt >= 0) and (AIndex >= Argon2TestFailWorkerAt) then
+    raise EThread.Create('Falha simulada ao criar thread');
   inherited Create(True);
+  FCreated := True;
   FreeOnTerminate := False;
 end;
 
@@ -663,77 +719,105 @@ end;
 
 destructor TArgon2PoolWorker.Destroy;
 begin
-  if FStartEvent <> nil then
+  { Se a criacao da thread falhou, NAO chamar o destrutor do TThread: no Linux
+    a glibc pode deixar um ThreadID preenchido mesmo com erro, e a RTL ficaria
+    esperando para sempre uma thread que nao existe. }
+  if FCreated then
   begin
-    { Pede a saida ANTES de acordar o worker: se estava ocioso ele ja sai
-      sem executar nada; se estivesse ocupado, terminaria o segmento e so
-      sairia na proxima volta (a barreira garante ocioso no teardown). }
+    { Pede a saida e acorda o worker. O destrutor do TThread encerra e aguarda
+      a thread, inclusive a que foi criada suspensa e nunca iniciada. }
     FQuit := True;
     FStartEvent.SetEvent;
-    WaitFor;
+{$IF Defined(FPC) and Defined(UNIX)}
+    { O WaitFor do FPC-Unix, na thread principal, checa o fim da thread em
+      passos de 100 ms (~300 ms por hash com p=4). O worker sai em
+      microssegundos: espera aqui e o WaitFor retorna direto. }
+    if FLaunched then
+      while not Finished do
+        Sleep(0);
+{$IFEND}
+    inherited;
   end;
   FreeAndNil(FStartEvent);
   FreeAndNil(FDoneEvent);
-  inherited;
 end;
 
-{ Multi-threaded: pool de ate 'threads' workers reutilizada entre slices
-  (barreira entre slices). Espelha fill_memory_blocks_mt de core.c. }
+{ Multi-threaded: a thread chamadora calcula uma lane e um pool de ate
+  'threads' - 1 workers, reutilizado entre slices, calcula as outras. Barreira
+  entre slices como em fill_memory_blocks_mt de core.c. }
 function fill_memory_blocks_mt(instance: PArgon2Instance): Integer;
 var
-  nt, r, s, l, w, waves, wave: UInt32;
+  nt, ready, r, s, l, w, count: UInt32;
   pool: array of TArgon2PoolWorker;
+  worker: TArgon2PoolWorker;
   position: TArgon2Position;
 begin
   nt := instance^.threads;
   if nt > instance^.lanes then
     nt := instance^.lanes;
-  if nt = 0 then
-    nt := 1;
+  if nt <= 1 then
+    Exit(fill_memory_blocks_st(instance));
 
   pool := nil;
-  SetLength(pool, nt);
+  SetLength(pool, nt - 1);
   try
-    for w := 0 to nt - 1 do
-      pool[w] := TArgon2PoolWorker.Create(instance);
-    for w := 0 to nt - 1 do
-      pool[w].Start;
+    ready := 0;
+    while ready < nt - 1 do
+    begin
+      worker := nil;
+      try
+        worker := TArgon2PoolWorker.Create(instance, Integer(ready));
+        worker.Start;
+        worker.FLaunched := True;
+      except
+        on E: Exception do
+        begin
+          { sistema sem recursos: segue com os workers ja prontos }
+          worker.Free;
+          Break;
+        end;
+      end;
+      pool[ready] := worker;
+      Inc(ready);
+    end;
 
+    position.index := 0;
     for r := 0 to instance^.passes - 1 do
     begin
+      position.pass := r;
       for s := 0 to ARGON2_SYNC_POINTS - 1 do
       begin
-        { lanes em ondas de no maximo nt; barreira entre ondas }
-        waves := (instance^.lanes + nt - 1) div nt;
-        for wave := 0 to waves - 1 do
+        position.slice := Byte(s);
+        { lanes em ondas de ate ready + 1; barreira entre ondas }
+        l := 0;
+        while l < instance^.lanes do
         begin
-          { lanca os workers da onda }
-          for w := 0 to nt - 1 do
+          count := instance^.lanes - l - 1;  { lanes da onda para os workers }
+          if count > ready then
+            count := ready;
+          w := 0;
+          while w < count do
           begin
-            l := wave * nt + w;
-            if l >= instance^.lanes then
-              Break;
-            position.pass := r;
-            position.lane := l;
-            position.slice := Byte(s);
-            position.index := 0;
+            position.lane := l + 1 + w;
             pool[w].Launch(position);
+            Inc(w);
           end;
-          { barreira: aguarda a onda inteira terminar }
-          for w := 0 to nt - 1 do
+          { a thread chamadora trabalha em vez de so esperar }
+          position.lane := l;
+          fill_segment(instance, position);
+          w := 0;
+          while w < count do
           begin
-            l := wave * nt + w;
-            if l >= instance^.lanes then
-              Break;
             pool[w].WaitDone;
+            Inc(w);
           end;
+          Inc(l, count + 1);
         end;
       end;
     end;
   finally
-    for w := 0 to nt - 1 do
-      if pool[w] <> nil then
-        pool[w].Free;
+    for w := 0 to Length(pool) - 1 do
+      pool[w].Free;
     pool := nil;
   end;
 
@@ -746,9 +830,15 @@ begin
     Exit(ARGON2_INCORRECT_PARAMETER);
 
   if instance^.threads = 1 then
-    Result := fill_memory_blocks_st(instance)
-  else
+    Exit(fill_memory_blocks_st(instance));
+
+  { A API e C-like (codigos de erro): nenhuma excecao pode escapar daqui. }
+  try
     Result := fill_memory_blocks_mt(instance);
+  except
+    on E: Exception do
+      Result := ARGON2_THREAD_FAIL;
+  end;
 end;
 
 end.

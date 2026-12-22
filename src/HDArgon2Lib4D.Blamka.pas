@@ -33,6 +33,13 @@ procedure next_addresses(address_block, input_block, zero_block: PBlock);
 
 implementation
 
+{$IF Defined(MSWINDOWS) or Defined(LINUX64) or Defined(LINUX)}
+uses
+  { Fase 8: caminho SIMD (SSE2) - Delphi-Windows (BASM) e Linux64 (objeto
+    ELF externo, valido p/ Delphi-Linux64 e FPC). Demais alvos: escalar. }
+  HDArgon2Lib4D.Simd;
+{$IFEND}
+
 function fBlaMka(const x, y: UInt64): UInt64; inline;
 const
   m: UInt64 = $FFFFFFFF;
@@ -254,6 +261,16 @@ var
   blockR, block_tmp: TBlock;
 
 begin
+{$IF Defined(MSWINDOWS) or Defined(LINUX64) or Defined(LINUX)}
+  { Fase 8: caminho SIMD (SSE2) - byte-a-byte identico ao caminho escalar
+    (validado contra orculo C fill_block); aliasing next/ref/next/prev e
+    seguro tambem no SIMD (prev/ref lidos antes de qualquer write em next). }
+  if SimdAvailable then
+  begin
+    SimdFillBlock(prev_block, ref_block, next_block, with_xor);
+    Exit;
+  end;
+{$IFEND}
   if with_xor <> 0 then
   begin
     BlockCopy(@blockR, ref_block);

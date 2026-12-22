@@ -3,9 +3,10 @@
 
   Metodo (deterministico):
     SHA-256 sobre os bytes, na ordem:
-      1) src\*.pas   (ordem alfabetica pelo nome do arquivo)
-      2) Argon2StressTest.dpr
-      3) Argon2StressGolden.inc
+      1) src\*.pas            (ordem alfabetica pelo nome do arquivo)
+      2) src\HDArgon2SimdLinux.S (+ .o versionado)
+      3) Argon2StressTest.dpr
+      4) Argon2StressGolden.inc
     Saida: os 12 primeiros digitos hexadecimais (minusculos).
 
   Serve para "carimbar" o fonte no momento em que os executaveis
@@ -26,6 +27,11 @@ $src  = (Resolve-Path (Join-Path $here '..\..\src')).Path
 $files = @()
 $files += Get-ChildItem -Path $src -Filter '*.pas' -File |
     Sort-Object Name | Select-Object -ExpandProperty FullName
+$files += (Join-Path $src 'HDArgon2SimdLinux.S')
+$files += (Join-Path $src 'HDArgon2SimdLinux.o')
+$files += (Join-Path $src 'HDArgon2SimdAvx2.S')
+$files += (Join-Path $src 'HDArgon2Avx2Linux.o')
+$files += (Join-Path $src 'HDArgon2Avx2Win64.obj')
 $files += (Join-Path $here 'Argon2StressTest.dpr')
 $files += (Join-Path $here 'Argon2StressGolden.inc')
 

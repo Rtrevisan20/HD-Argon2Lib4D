@@ -14,6 +14,7 @@ program Argon2StressTest;
 {       (valida reentrancia / ausencia de estado global mutavel).               }
 {    E. Soak aleatorio: milhares de combinacoes pequenas/medias.                  }
 {    F. Caminhos de erro (parametros invalidos) e fachada THDArgon2.            }
+{    G. Falha do sistema ao criar threads: nao trava e o hash nao muda.         }
 {                                                                              }
 {  Sem DLL: compila contra ../..\src. Relatorio gravado em stress-report.txt.    }
 {******************************************************************************}
@@ -30,6 +31,7 @@ uses
   Winapi.Windows,
 {$ENDIF}
   HDArgon2Lib4D.Types,
+  HDArgon2Lib4D.Core,
   HDArgon2Lib4D.Api,
   HDArgon2Lib4D;
 
@@ -647,6 +649,89 @@ begin
 end;
 
 { ---------------------------------------------------------------------------- }
+{  G. Falha ao criar threads                                                   }
+{ ---------------------------------------------------------------------------- }
+type
+  { Roda o hash fora da thread principal: se travar, o teste acusa FAIL em vez
+    de travar junto. }
+  TThreadFailRunner = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Tag: array [0 .. 31] of Byte;
+    Rc: Integer;
+    Done: Boolean;
+  end;
+
+procedure TThreadFailRunner.Execute;
+var
+  pwd, salt: TBytes;
+begin
+  BuildInputs(1, 1, pwd, salt);
+  try
+    Rc := argon2_hash(2, 1024, 4, @pwd[0], Length(pwd), @salt[0], Length(salt),
+      @Tag[0], 32, nil, 0, Argon2_id, ARGON2_VERSION_13);
+  except
+    on E: Exception do
+      Rc := -1000;  { excecao escapou da API }
+  end;
+  Done := True;
+end;
+
+procedure SectionThreadFailure;
+const
+  TIMEOUT_MS = 20000;
+var
+  expected: string;
+  runner: TThreadFailRunner;
+  failAt, bad: Integer;
+  t0: Double;
+begin
+  Log('');
+  Log('== G. Falha do sistema ao criar threads (p=4) ==');
+  expected := '';
+  bad := 0;
+  try
+    { -1 = sem falha (referencia); 0..2 = so 0..2 das 3 threads extras criadas }
+    for failAt := -1 to 2 do
+    begin
+      Argon2TestFailWorkerAt := failAt;
+      runner := TThreadFailRunner.Create(True);
+      runner.Start;
+      t0 := NowMs;
+      while (not runner.Done) and (NowMs - t0 < TIMEOUT_MS) do
+        Sleep(1);
+      if not runner.Done then
+      begin
+        { runner fica vivo de proposito: libera-lo travaria aqui tambem }
+        Fail('falha de thread', Format('TRAVOU com %d thread(s)', [failAt]));
+        Exit;
+      end;
+      if runner.Rc <> ARGON2_OK then
+      begin
+        Inc(bad);
+        Log(Format('  FAIL  %d thread(s) -> rc=%d', [failAt, runner.Rc]));
+      end
+      else if failAt = -1 then
+        expected := Hex(@runner.Tag[0], 32)
+      else if Hex(@runner.Tag[0], 32) <> expected then
+      begin
+        Inc(bad);
+        Log(Format('  FAIL  %d thread(s) -> tag divergente', [failAt]));
+      end;
+      runner.Free;
+    end;
+  finally
+    Argon2TestFailWorkerAt := -1;
+  end;
+
+  if bad = 0 then
+    Pass('0 a 2 de 3 threads extras criadas: nao trava e o hash e o mesmo')
+  else
+    Fail('falha de thread', IntToStr(bad) + ' falha(s)');
+end;
+
+{ ---------------------------------------------------------------------------- }
 {  Argumentos / ajuda                                                          }
 { ---------------------------------------------------------------------------- }
 function MaxExpAllowed: Integer;
@@ -803,6 +888,7 @@ begin
   if GDoConcurrency then SectionConcurrency;
   if GDoSoak then SectionSoak;
   SectionErrors;
+  SectionThreadFailure;
 
   Log('');
   Log('==================================================================');
