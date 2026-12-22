@@ -483,8 +483,14 @@ cd Tests\Argon2StressTest
 
 ## Licença
 
-O código original (`phc-winner-argon2`) é **CC0 1.0 / Apache 2.0**; a atribuição
-é mantida nos cabeçalhos das units.
+Copyright 2026 Rtrevisan20. Distribuído sob a **Apache License 2.0**: veja
+[`LICENSE`](LICENSE) e [`NOTICE`](NOTICE). Pode ser usado em projetos comerciais
+e de código fechado; ao redistribuir, mantenha os dois arquivos.
+
+É um porte do [`phc-winner-argon2`](https://github.com/P-H-C/phc-winner-argon2)
+(Copyright 2015 Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson e
+Samuel Neves), oferecido em **CC0 1.0 ou Apache 2.0**; a atribuição também é
+mantida nos cabeçalhos das units.
 
 ## Suporte
 
