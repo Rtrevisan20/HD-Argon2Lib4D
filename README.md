@@ -307,6 +307,20 @@ os da outra. Argon2id v19, **m=124 MiB, t=4, p=4**, 50 logins de cada:
 | 4 simultâneos, mediana | 1431,5 ms | **1095,6 ms** | -23% |
 | Preso em 1 núcleo | 677,4 ms | **545,0 ms** | -20% |
 
+No mesmo servidor com **m=64 MiB, t=3, p=4** (`--m=65536 --t=3`), 50 logins de
+cada:
+
+| Servidor Linux, Core i3-2370M, **64 MiB, t=3** | C | Pascal | Diferença |
+| --- | --- | --- | --- |
+| Login, média | 133,0 ms | **101,8 ms** | -23% |
+| Login, mediana | 126,2 ms | **96,2 ms** | -24% |
+| Login, p95 | 160,6 ms | **116,0 ms** | -28% |
+| 4 simultâneos, vazão | 7,6 logins/s | **10,2 logins/s** | +35% |
+| 4 simultâneos, mediana | 510,8 ms | **385,4 ms** | -25% |
+| Preso em 1 núcleo | 292,0 ms | **212,6 ms** | -27% |
+
+Em outra máquina, de novo com m=124 MiB, t=4, p=4:
+
 | WSL, Ryzen 7 5800X (4 vCPU, AVX2) | C (`-march=native`) | Pascal | Diferença |
 | --- | --- | --- | --- |
 | Login, média | 91,2 ms | **64,5 ms** | -29% |
