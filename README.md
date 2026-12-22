@@ -147,13 +147,22 @@ if THDArgon2.NeedsRehash(HashArmazenadoNoBanco) then
 
 ```delphi
 THDArgon2.HashPassword(const aPass: string): string;   // PHC + salt seguro
-THDArgon2.HashRaw(const aPass: string): TBytes;        // tag binaria
+THDArgon2.HashRaw(const aPass: string; out aSalt: TBytes): TBytes;  // tag binaria + salt gerado
+THDArgon2.HashRawWithSalt(const aPass: string; const aSalt: TBytes): TBytes;  // recalcula para conferir
 THDArgon2.VerifyPassword(const aHash, aPass: string): Boolean;
 THDArgon2.NeedsRehash(const aHash: string): Boolean;
 THDArgon2.ErrorMessage(const aCode: Integer): string;
 ```
 
 Erros levantam `EHDArgon2` (com a propriedade `Code` e a mensagem do Argon2).
+
+`VerifyPassword` devolve `False` quando a senha não confere ou o texto não é um
+hash Argon2 válido. Se não foi possível conferir (falta de memória, por
+exemplo), levanta `EHDArgon2`: trate como erro do servidor, não como senha
+errada.
+
+`HashRaw(aPass)`, sem o salt, está `deprecated`: o salt se perdia e o hash não
+podia mais ser conferido.
 
 ## Uso avançado (API crua)
 
@@ -276,7 +285,7 @@ Tudo conferido contra a referencia C oficial (nunca so "auto-consistencia"):
 | Determinismo | configurações com memória grande executadas 2× | **4/4 PASS** |
 | Concorrência | hashes em várias threads externas vs recomputo sequencial | **32/32 PASS** |
 | Soak aleatório | 100 combinações (raw/encoded/verify) | **100/100 PASS** |
-| Caminhos de erro + fachada | 12 casos | **12/12 PASS** |
+| Caminhos de erro + fachada | 15 casos | **15/15 PASS** |
 | Falha ao criar threads | só 0 a 2 das 3 threads extras disponíveis: não trava, mesmo hash | **PASS** |
 | Benchmark até 4 GiB | varredura completa, p=1/2/4/8 | **156 execuções, 0 falhas** |
 
@@ -469,7 +478,7 @@ cd Tests\Argon2StressTest
 .\run-tests-lazarus.ps1               # idem, mas o teste completo (FPC/Lazarus)
 ```
 
-> Revisão de fonte dos binários versionados: **`216b7151fdd2`**
+> Revisão de fonte dos binários versionados: **`9e25aca8c5d5`**
 > (22/12/2026, recalculável com `Tests\Argon2StressTest\source-rev.ps1`).
 
 ## Licença

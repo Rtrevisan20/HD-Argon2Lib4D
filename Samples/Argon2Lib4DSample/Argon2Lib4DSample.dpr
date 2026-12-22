@@ -72,7 +72,7 @@ end;
 procedure DemoFacade;
 var
   h: string;
-  tag: TBytes;
+  tag, salt: TBytes;
 begin
   THDArgon2.Iterations := 3;
   THDArgon2.Memory := 19456;
@@ -84,7 +84,9 @@ begin
   Writeln('  verify errado: ', THDArgon2.VerifyPassword(h, 'senhaErrada'));
   Writeln('  needs rehash : ', THDArgon2.NeedsRehash(h));
 
-  tag := THDArgon2.HashRaw(SAMPLE_PWD);
+  { hash cru: guarde o salt junto, ele e necessario para conferir depois }
+  tag := THDArgon2.HashRaw(SAMPLE_PWD, salt);
+  Writeln('  salt         : ', BytesToHex(salt));
   Writeln('  tag (32 bytes): ', BytesToHex(tag));
 end;
 

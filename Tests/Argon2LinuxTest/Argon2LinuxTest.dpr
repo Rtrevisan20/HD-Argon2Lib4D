@@ -250,8 +250,13 @@ const
   C_HASH_I = '$argon2i$v=19$m=65536,t=2,p=4$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG';
   C_HASH_ID = '$argon2id$v=19$m=19456,t=3,p=4$c29tZXNhbHQxMjM0NTY3OA' +
     '$+qDVdFJR2NIq1sFETWncGH5Ln6ZSh2yLguZqzHhQEVo';
+  { Pede 4 TiB: a alocacao falha em qualquer servidor comum }
+  HUGE_HASH = '$argon2id$v=19$m=4294967295,t=1,p=1$c29tZXNhbHQxMjM0NTY3OA' +
+    '$+qDVdFJR2NIq1sFETWncGH5Ln6ZSh2yLguZqzHhQEVo';
 var
   h1, h2: string;
+  raw, again, salt: TBytes;
+  rc: Integer;
 begin
   Title('3. Fachada THDArgon2');
   h1 := THDArgon2.HashPassword(SENHA);
@@ -263,6 +268,25 @@ begin
   Check(THDArgon2.VerifyPassword(C_HASH_I, 'password') and
     THDArgon2.VerifyPassword(C_HASH_ID, 'password'),
     'aceita hashes gerados pelo argon2 oficial em C (i e id)');
+
+  raw := THDArgon2.HashRaw(SENHA, salt);
+  again := THDArgon2.HashRawWithSalt(SENHA, salt);
+  Check((Length(raw) = Length(again)) and
+    CompareMem(@raw[0], @again[0], Length(raw)),
+    'HashRaw devolve o salt e o hash pode ser conferido');
+
+  { overcommit = 1 aceitaria a reserva de 4 TiB e o teste nao valeria }
+  if ReadText('/proc/sys/vm/overcommit_memory').Trim = '1' then
+    Exit;
+  rc := ARGON2_OK;
+  try
+    THDArgon2.VerifyPassword(HUGE_HASH, 'password');
+  except
+    on E: EHDArgon2 do
+      rc := E.Code;
+  end;
+  Check(rc = ARGON2_MEMORY_ALLOCATION_ERROR,
+    'falta de memoria levanta EHDArgon2, nao vira senha errada');
 end;
 
 { --- 4 ------------------------------------------------------------------------ }

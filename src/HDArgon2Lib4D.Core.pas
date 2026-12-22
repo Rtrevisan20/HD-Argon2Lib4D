@@ -184,7 +184,13 @@ begin
   end
   else
   begin
-    memory := GetMemory(memory_size);
+    { No FPC a falta de memoria levanta EOutOfMemory; no Delphi devolve nil. }
+    try
+      memory := GetMemory(memory_size);
+    except
+      on E: EOutOfMemory do
+        memory := nil;
+    end;
 {$IFDEF HDARGON2_HUGEPAGES}
     if memory <> nil then
       AdviseHugePages(memory, memory_size);

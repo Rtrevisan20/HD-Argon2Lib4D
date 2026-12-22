@@ -4,6 +4,10 @@ Roda a `libargon2.so` oficial e a HD-Argon2Lib4D no mesmo executável,
 **alternando os logins**, para que temperatura e carga do servidor pesem igual
 nas duas. Mostra uma tabela C x Pascal no final.
 
+Também confere a fachada `THDArgon2` contra o C: `VerifyPassword` com a memória
+do processo limitada (deve dar o mesmo erro do C, nunca "senha errada") e
+`HashRaw` com o salt devolvido.
+
 ## Compilar
 
 Abra `Argon2LinuxTestDll.dproj`, escolha **Linux 64-bit** e **Release**, e

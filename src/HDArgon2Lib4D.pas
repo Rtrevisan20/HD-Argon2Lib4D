@@ -58,9 +58,19 @@ type
     { Gera a string PHC (ex.: $argon2id$v=19$m=65536,t=3,p=4$salt$hash) com salt
       aleatorio seguro. Levanta EHDArgon2 em caso de erro. }
     class function HashPassword(const aPass: string): string;
-    { Gera o hash cru (tag binaria), sem codificacao PHC. }
-    class function HashRaw(const aPass: string): TBytes;
-    { Verifica a senha contra a string PHC; auto-detecta o tipo pelo prefixo. }
+    { Gera o hash cru (tag binaria, sem codificacao PHC) com salt aleatorio
+      seguro, devolvido em aSalt. Guarde o salt e os parametros junto do hash:
+      sem eles nao da para conferir a senha depois. }
+    class function HashRaw(const aPass: string; out aSalt: TBytes): TBytes; overload;
+    { Descarta o salt gerado: o hash nunca mais pode ser conferido. }
+    class function HashRaw(const aPass: string): TBytes; overload;
+      deprecated 'O salt se perde; use HashRaw(aPass, aSalt)';
+    { Hash cru com um salt conhecido e os parametros atuais (para conferir). }
+    class function HashRawWithSalt(const aPass: string;
+      const aSalt: TBytes): TBytes;
+    { Verifica a senha contra a string PHC; auto-detecta o tipo pelo prefixo.
+      False = a senha nao confere (ou aHash nao e um hash Argon2 valido).
+      Levanta EHDArgon2 se nao foi possivel conferir (ex.: falta de memoria). }
     class function VerifyPassword(const aHash, aPass: string): Boolean;
     { True se o hash foi gerado com tipo/versao/parametros diferentes dos atuais. }
     class function NeedsRehash(const aHash: string): Boolean;
@@ -291,15 +301,30 @@ begin
   Result := string(AnsiString(PAnsiChar(@buf[0])));
 end;
 
+class function THDArgon2.HashRaw(const aPass: string;
+  out aSalt: TBytes): TBytes;
+begin
+  aSalt := GenSalt(FSaltLength);
+  Result := HashRawWithSalt(aPass, aSalt);
+end;
+
 class function THDArgon2.HashRaw(const aPass: string): TBytes;
 var
-  salt, pw, tag: TBytes;
+  salt: TBytes;
+begin
+  Result := HashRaw(aPass, salt);
+end;
+
+class function THDArgon2.HashRawWithSalt(const aPass: string;
+  const aSalt: TBytes): TBytes;
+var
+  pw, tag: TBytes;
   rc: Integer;
 begin
+  tag := nil;
   SetLength(tag, FHashLength);
-  salt := GenSalt(FSaltLength);
   pw := PasswordBytes(aPass);
-  rc := DoHashRaw(pw, salt, @tag[0], NativeUInt(FHashLength));
+  rc := DoHashRaw(pw, aSalt, BytesPtr(tag), NativeUInt(FHashLength));
   if rc <> ARGON2_OK then
     raise EHDArgon2.Create(rc, ErrorMessage(rc));
   Result := tag;
@@ -309,11 +334,17 @@ class function THDArgon2.VerifyPassword(const aHash, aPass: string): Boolean;
 var
   enc: AnsiString;
   pw: TBytes;
+  rc: Integer;
 begin
   enc := AnsiString(aHash);
   pw := PasswordBytes(aPass);
-  Result := argon2_verify(PAnsiChar(enc), BytesPtr(pw), NativeUInt(Length(pw)),
-    DetectedType(aHash)) = ARGON2_OK;
+  rc := argon2_verify(PAnsiChar(enc), BytesPtr(pw), NativeUInt(Length(pw)),
+    DetectedType(aHash));
+  { Falta de recursos nao diz nada sobre a senha: nao pode virar "senha errada".
+    Os demais codigos significam que a senha ou o hash nao servem. }
+  if (rc = ARGON2_MEMORY_ALLOCATION_ERROR) or (rc = ARGON2_THREAD_FAIL) then
+    raise EHDArgon2.Create(rc, ErrorMessage(rc));
+  Result := rc = ARGON2_OK;
 end;
 
 class function THDArgon2.NeedsRehash(const aHash: string): Boolean;

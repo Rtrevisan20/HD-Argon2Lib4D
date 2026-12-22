@@ -11,6 +11,8 @@
 {    4. Logins em sequencia, ALTERNANDO C e Pascal.                            }
 {    5. Logins simultaneos, em rodadas alternadas.                             }
 {    6. Login preso em 1 nucleo: trabalho total de CPU de cada lib.            }
+{    7. Fachada THDArgon2: VerifyPassword sem memoria e HashRaw com salt,      }
+{       conferidos contra o C.                                                 }
 {                                                                              }
 {  Exit code: 0 = tudo passou, 1 = houve falha, 2 = argumento ou .so invalidos }
 {******************************************************************************}
@@ -27,7 +29,8 @@ uses
   Posix.Dlfcn,
   HDArgon2Lib4D.Types,
   HDArgon2Lib4D.Simd,
-  HDArgon2Lib4D.Api;
+  HDArgon2Lib4D.Api,
+  HDArgon2Lib4D;
 
 type
   TGolden = record
@@ -468,6 +471,107 @@ begin
   end;
 end;
 
+{ --- 7 ------------------------------------------------------------------------ }
+type
+  TRLimit = record
+    Soft, Hard: UInt64;
+  end;
+
+function getrlimit(resource: Integer; var lim: TRLimit): Integer; cdecl;
+  external libc name _PU + 'getrlimit';
+function setrlimit(resource: Integer; var lim: TRLimit): Integer; cdecl;
+  external libc name _PU + 'setrlimit';
+
+{ Memoria virtual atual do processo, em bytes }
+function VirtualBytes: UInt64;
+var
+  line: string;
+begin
+  for line in ReadText('/proc/self/status').Split([#10]) do
+    if line.StartsWith('VmSize:') then
+      Exit(StrToUInt64(line.Substring(7).Replace('kB', '').Trim) * 1024);
+  raise Exception.Create('VmSize nao encontrado em /proc/self/status');
+end;
+
+{ Resposta da fachada: 1 = aceita, 0 = recusada, negativo = codigo do EHDArgon2 }
+function FacadeVerify(const aHash, aPwd: string): Integer;
+begin
+  try
+    Result := Ord(THDArgon2.VerifyPassword(aHash, aPwd));
+  except
+    on E: EHDArgon2 do
+      Result := E.Code;
+  end;
+end;
+
+procedure SectionFacade;
+const
+  RLIMIT_AS = 9;
+  HASH_KIB = 126976;                   { 124 MiB, seja qual for o --m }
+  FOLGA = UInt64(32) * 1024 * 1024;    { nao cabe o hash, cabe o resto }
+var
+  h: AnsiString;
+  pwd: string;
+  old, low: TRLimit;
+  rcC, rcRight, rcWrong: Integer;
+  raw, salt, fromC: TBytes;
+
+  function RawInC(const aPwd: UTF8String): Boolean;
+  begin
+    SetLength(fromC, Length(raw));
+    Result := (CHash(GIterations, GMemory, GParallelism, PAnsiChar(aPwd),
+      Length(aPwd), @salt[0], Length(salt), @fromC[0], Length(fromC), nil, 0,
+      Ord(Argon2_id), ARGON2_VERSION_13) = ARGON2_OK) and
+      CompareMem(@raw[0], @fromC[0], Length(raw));
+  end;
+
+begin
+  Title('7. Fachada THDArgon2: VerifyPassword e HashRaw');
+  pwd := string(SENHA);
+  h := MakeHash(enC, HASH_KIB, 1, GParallelism);
+
+  Check((FacadeVerify(string(h), pwd) = 1) and
+    (FacadeVerify(string(h), 'errada') = 0),
+    'VerifyPassword: aceita a senha certa e recusa a errada (hash do C)');
+  Check((FacadeVerify('', pwd) = 0) and
+    (FacadeVerify('$argon2id$lixo', pwd) = 0),
+    'VerifyPassword: texto que nao e hash devolve False');
+
+  { Limita a memoria do processo: os 124 MiB do hash nao cabem mais }
+  if getrlimit(RLIMIT_AS, old) <> 0 then
+    RaiseLastOSError;
+  low := old;
+  low.Soft := VirtualBytes + FOLGA;
+  if setrlimit(RLIMIT_AS, low) <> 0 then
+    RaiseLastOSError;
+  try
+    rcC := Verify(enC, h, SENHA);
+    rcRight := FacadeVerify(string(h), pwd);
+    rcWrong := FacadeVerify(string(h), 'errada');
+  finally
+    setrlimit(RLIMIT_AS, old);
+  end;
+  Check(rcC = ARGON2_MEMORY_ALLOCATION_ERROR,
+    Format('C sem memoria: erro %d', [rcC]));
+  Check((rcRight = rcC) and (rcWrong = rcC),
+    Format('VerifyPassword sem memoria: EHDArgon2 com o mesmo erro (%d), ' +
+    'nao "senha errada"', [rcRight]));
+  Check(FacadeVerify(string(h), pwd) = 1,
+    'VerifyPassword volta a aceitar a senha quando ha memoria');
+
+  THDArgon2.Mode := Argon2_id;
+  THDArgon2.Memory := GMemory;
+  THDArgon2.Iterations := GIterations;
+  THDArgon2.Parallelism := GParallelism;
+  raw := THDArgon2.HashRaw(pwd, salt);
+  Check(RawInC(SENHA) and not RawInC('errada'),
+    'HashRaw: com o salt devolvido, o C chega ao mesmo hash');
+  fromC := THDArgon2.HashRawWithSalt(pwd, salt);
+  Check((Length(fromC) = Length(raw)) and
+    CompareMem(@raw[0], @fromC[0], Length(raw)),
+    'HashRawWithSalt: recalcula o mesmo hash');
+end;
+
 { --- resumo ------------------------------------------------------------------- }
 procedure Row(const aName: string; const aC, aPascal: Double);
 begin
@@ -576,6 +680,7 @@ begin
     SectionSequential;
     SectionSimultaneous;
     SectionOneCore;
+    SectionFacade;
     Summary;
   except
     on E: Exception do

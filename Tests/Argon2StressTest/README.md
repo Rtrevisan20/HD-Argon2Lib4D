@@ -2,12 +2,12 @@
 
 > **Binários versionados.** Os executáveis em `Win32/` e `Win64/` foram
 > compilados em **22/12/2026** a partir da revisão de fonte
-> **`216b7151fdd2`** (SHA-256 dos `src/*.pas` + `HDArgon2SimdLinux.S`/`.o` + `HDArgon2SimdAvx2.S` e seus objetos +
+> **`9e25aca8c5d5`** (SHA-256 dos `src/*.pas` + `HDArgon2SimdLinux.S`/`.o` + `HDArgon2SimdAvx2.S` e seus objetos +
 > `Argon2StressTest.dpr` + `Argon2StressGolden.inc`, calculada por
 > `.\source-rev.ps1`). Servem para validar
 > a Lib **sem compilar**, mas podem ficar desatualizados: **se você alterar o
 > `src/` ou este teste, recompile** com `.\build.ps1` (ou `.\run-tests.ps1`) e
-> recommite os `.exe` antes de confiar neles. A revisão `216b7151fdd2` é a
+> recommite os `.exe` antes de confiar neles. A revisão `9e25aca8c5d5` é a
 > "impressão digital" do fonte no momento do build.
 
 Programa console que exercita a biblioteca nativa de forma agressiva, cobrindo
@@ -24,7 +24,7 @@ testes extras (concorrência e determinismo).
 | **C. Determinismo** | Configurações com memória grande (até 64 MiB) executadas 2× — resultado tem de ser idêntico. |
 | **D. Concorrência** | N threads externas calculando hashes ao mesmo tempo; cada tag é conferida contra o recomputo sequencial (valida reentrância / ausência de estado global mutável). |
 | **E. Soak aleatório** | Centenas de combinações aleatórias (tipo, versão, m, t, p, tamanhos de pwd/salt/tag): `raw` determinístico, `encoded` + `verify` OK e `verify` com senha errada ⇒ `VERIFY_MISMATCH`. |
-| **F. Erros + fachada** | `ARGON2_MEMORY_TOO_LITTLE`, `PWD_PTR_MISMATCH`, `SALT_TOO_SHORT`, `OUTPUT_TOO_SHORT`, `ENCODING_FAIL`, `INCORRECT_TYPE`, `DECODING_FAIL` e a fachada `THDArgon2` (`HashPassword`/`VerifyPassword`/`NeedsRehash`/`ErrorMessage`). |
+| **F. Erros + fachada** | `ARGON2_MEMORY_TOO_LITTLE`, `PWD_PTR_MISMATCH`, `SALT_TOO_SHORT`, `OUTPUT_TOO_SHORT`, `ENCODING_FAIL`, `INCORRECT_TYPE`, `DECODING_FAIL` e a fachada `THDArgon2` (`HashPassword`/`HashRaw`/`VerifyPassword`, inclusive sem memória/`NeedsRehash`/`ErrorMessage`). |
 | **G. Falha de threads** | Simula o sistema sem recursos para criar threads (0 a 2 das 3 extras disponíveis): o hash não pode travar nem mudar. Um travamento vira `FAIL` após 20 s. |
 
 Ao final imprime um resumo (`PASS`/`FAIL`/`SKIP`), grava `stress-report.txt` e

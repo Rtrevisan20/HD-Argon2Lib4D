@@ -568,8 +568,18 @@ end;
 { ---------------------------------------------------------------------------- }
 {  F. Caminhos de erro + fachada THDArgon2                                     }
 { ---------------------------------------------------------------------------- }
+function SameBytes(const a, b: TBytes): Boolean;
+begin
+  Result := (Length(a) = Length(b)) and (Length(a) > 0) and
+    CompareMem(@a[0], @b[0], Length(a));
+end;
+
 procedure SectionErrors;
+const
+  { Memoria (KiB) que nenhum processo consegue: 4 TiB, ou 2 GiB em 32 bits }
+  HUGE_M = {$IFDEF CPUX64}'4294967295'{$ELSE}'2097152'{$ENDIF};
 var
+  raw, rawSalt: TBytes;
   pwd, salt: TBytes;
   out: array [0 .. 31] of Byte;
   enc: array [0 .. 31] of AnsiChar;
@@ -641,6 +651,30 @@ begin
   else begin Inc(bad); Log('  FAIL  fachada NeedsRehash=true'); end;
   if THDArgon2.ErrorMessage(ARGON2_VERIFY_MISMATCH) <> '' then Inc(ok)
   else begin Inc(bad); Log('  FAIL  fachada ErrorMessage vazio'); end;
+
+  { texto que nao e um hash Argon2 -> False, sem excecao }
+  if not THDArgon2.VerifyPassword('', 'x') and
+     not THDArgon2.VerifyPassword('$argon2id$lixo', 'x') then Inc(ok)
+  else begin Inc(bad); Log('  FAIL  fachada verify(hash invalido)'); end;
+
+  { hash valido que pede memoria demais -> excecao, nunca "senha errada" }
+  rc := ARGON2_OK;
+  try
+    THDArgon2.VerifyPassword('$argon2id$v=19$m=' + HUGE_M + ',t=1,p=1' +
+      '$c29tZXNhbHQxMjM0NTY3OA$+qDVdFJR2NIq1sFETWncGH5Ln6ZSh2yLguZqzHhQEVo', 'x');
+  except
+    on E: EHDArgon2 do
+      rc := E.Code;
+  end;
+  if rc = ARGON2_MEMORY_ALLOCATION_ERROR then Inc(ok)
+  else begin Inc(bad); Log(Format('  FAIL  fachada verify sem memoria -> %d', [rc])); end;
+
+  { hash cru: com o salt devolvido da para conferir a senha }
+  raw := THDArgon2.HashRaw('senha-de-teste', rawSalt);
+  if (Length(rawSalt) = THDArgon2.SaltLength) and
+     SameBytes(raw, THDArgon2.HashRawWithSalt('senha-de-teste', rawSalt)) and
+     not SameBytes(raw, THDArgon2.HashRawWithSalt('outra-senha', rawSalt)) then Inc(ok)
+  else begin Inc(bad); Log('  FAIL  fachada HashRaw com salt'); end;
 
   if bad = 0 then
     Pass(IntToStr(ok) + ' checagens de erro/fachada OK')
