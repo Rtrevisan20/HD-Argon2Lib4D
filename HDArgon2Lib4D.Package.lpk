@@ -14,7 +14,7 @@
     </CompilerOptions>
     <Description Value="Porte nativo do Argon2 (PHC winner) para Pascal - 100% nativo, sem DLL. Pacote Lazarus/FPC."/>
     <License Value="Apache 2.0"/>
-    <Version Major="1" Minor="0"/>
+    <Version Major="1" Minor="1"/>
     <Files Count="8">
       <Item1>
         <Filename Value="src\HDArgon2Lib4D.Types.pas"/>
